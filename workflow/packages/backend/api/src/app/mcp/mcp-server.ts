@@ -209,6 +209,8 @@ export type CreateMcpServerRequest = {
     mcpId: string
     reply: FastifyReply
     logger: FastifyBaseLogger
+    userId?: string // 🔐 NEW: User context for security
+    projectId?: string // 🔐 NEW: Project context for security
 }
 export type CreateMcpServerResponse = {
     server: McpServer
