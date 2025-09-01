@@ -6,19 +6,30 @@ import { AppSystemProp, networkUtils } from 'workflow-server-shared'
 import { createRedisClient } from '../../database/redis-connection'
 import { QueueMode, system } from '../../helper/system/system'
 
-const API_RATE_LIMIT_AUTHN_ENABLED = system.getBoolean(
-    AppSystemProp.API_RATE_LIMIT_AUTHN_ENABLED,
-)
+// SECURITY FIX: Rate limiting is now ALWAYS enabled for security
+// Removed dangerous environment variable bypass
+const API_RATE_LIMIT_AUTHN_ENABLED = true // ✅ SECURE: Always enabled
 
 export const rateLimitModule: FastifyPluginAsyncTypebox = FastifyPlugin(
     async (app) => {
-        if (API_RATE_LIMIT_AUTHN_ENABLED) {
-            await app.register(RateLimitPlugin, {
-                global: false,
-                keyGenerator: (req) => networkUtils.extractClientRealIp(req, system.get(AppSystemProp.CLIENT_REAL_IP_HEADER)),
-                redis: getRedisClient(),
-            })
-        }
+        // SECURITY FIX: Always apply rate limiting, implement fail-secure principle
+        const redisClient = getRedisClient()
+        
+        await app.register(RateLimitPlugin, {
+            global: false,
+            keyGenerator: (req) => networkUtils.extractClientRealIp(req, system.get(AppSystemProp.CLIENT_REAL_IP_HEADER)),
+            redis: redisClient,
+            // SECURITY FIX: Fallback limits when Redis is unavailable
+            max: redisClient ? 100 : 50, // Lower limits without Redis
+            timeWindow: '15 minutes',
+            // SECURITY FIX: Fail-secure when Redis connection fails
+            skipOnError: false, // Don't bypass rate limiting on Redis errors
+            onExceeded: (req, reply) => {
+                app.log.warn(`Rate limit exceeded for IP: ${networkUtils.extractClientRealIp(req, system.get(AppSystemProp.CLIENT_REAL_IP_HEADER))}`)
+            },
+        })
+        
+        app.log.info('Rate limiting initialized with fail-secure configuration')
     },
 )
 

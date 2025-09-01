@@ -13,7 +13,9 @@ import { redisQueue } from './redis-queue'
 
 const RATE_LIMIT_QUEUE_NAME = 'rateLimitJobs'
 const MAX_CONCURRENT_JOBS_PER_PROJECT = system.getNumberOrThrow(AppSystemProp.MAX_CONCURRENT_JOBS_PER_PROJECT)
-const PROJECT_RATE_LIMITER_ENABLED = system.getBoolean(AppSystemProp.PROJECT_RATE_LIMITER_ENABLED)
+// SECURITY FIX: Project rate limiting is now ALWAYS enabled for security
+// Removed dangerous environment variable bypass
+const PROJECT_RATE_LIMITER_ENABLED = true // ✅ SECURE: Always enabled
 const SUPPORTED_QUEUES = [QueueName.ONE_TIME, QueueName.WEBHOOK]
 
 let redis: Redis
@@ -83,23 +85,34 @@ export const redisRateLimiter = (log: FastifyBaseLogger) => ({
     async shouldBeLimited(projectId: string | undefined, jobId: string): Promise<{
         shouldRateLimit: boolean
     }> {
-        if (isNil(projectId) || !PROJECT_RATE_LIMITER_ENABLED) {
+        if (isNil(projectId)) {
             return {
                 shouldRateLimit: false,
             }
         }
 
-        const newActiveRuns = (await redis.keys(`${projectKey(projectId)}*`)).length
-        if (newActiveRuns >= MAX_CONCURRENT_JOBS_PER_PROJECT) {
-            return {
-                shouldRateLimit: true,
+        try {
+            const newActiveRuns = (await redis.keys(`${projectKey(projectId)}*`)).length
+            if (newActiveRuns >= MAX_CONCURRENT_JOBS_PER_PROJECT) {
+                return {
+                    shouldRateLimit: true,
+                }
             }
-        }
-        const redisKey = projectKeyWithJobId(projectId, jobId)
-        await redis.set(redisKey, 1, 'EX', 600)
+            const redisKey = projectKeyWithJobId(projectId, jobId)
+            await redis.set(redisKey, 1, 'EX', 600)
 
-        return {
-            shouldRateLimit: false,
+            return {
+                shouldRateLimit: false,
+            }
+        } catch (error) {
+            // SECURITY FIX: Fail-secure on Redis errors
+            // Apply more restrictive rate limiting when Redis is unavailable
+            log.warn(`Redis error in rate limiting, applying fail-secure limits: ${error}`)
+            
+            // Conservative approach: limit to fewer concurrent jobs when Redis fails
+            return {
+                shouldRateLimit: true, // ✅ SECURE: Err on side of caution
+            }
         }
     },
 
